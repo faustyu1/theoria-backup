@@ -106,6 +106,8 @@ func _apply_gen_stats(upgrades: UpgradeSystem, full_heal: bool) -> void:
 	if upgrades != null and upgrades.get_stacks("ecc_memory") > 0 and generation <= 4:
 		bitrot_dps = 0.0
 	contact_dps = float(cfg["contact_dps"])
+	if contact_dps <= 0.0 and upgrades != null and upgrades.active_class_id == "corrupt_0xdead" and generation >= 1:
+		contact_dps = 22.0 + float(generation) * 6.0
 	var fork_speed := 1.0 if upgrades == null else upgrades.get_auto_fork_speed_mult()
 	fork_interval = float(cfg["fork_cd"]) / fork_speed
 
@@ -247,15 +249,17 @@ func step_unit(
 	# Auto-fire at nearest enemy
 	fire_timer -= delta * fire_mult
 	if fire_timer <= 0.0 and not enemies.is_empty():
-		var target_enemy := _find_nearest_enemy(enemies, 520.0 if is_host or is_zip else 390.0)
+		var target_enemy := _find_nearest_enemy(enemies, 540.0 if is_host or is_zip else 410.0)
 		if target_enemy != null:
 			fire_timer = fire_cd * _rng.randf_range(0.92, 1.08)
 			var dir := (target_enemy.position - position).normalized()
 			if not is_host:
 				facing_angle = dir.angle()
-			var pierce := 2 if is_zip else (1 if stack_count >= 3 else 0)
-			var b_speed := 590.0 if is_zip else (540.0 + float(generation) * 28.0)
-			fire_requested.emit(position + dir * (radius + 4.0), dir, bullet_damage, b_speed, color, pierce)
+			var swap_od := upgrades != null and upgrades.is_swap_overdrive_active(0.85 if in_overclock else 0.0)
+			var pierce := (2 if is_zip else (1 if stack_count >= 3 else 0)) + (2 if swap_od else 0)
+			var b_speed := (690.0 if swap_od else 590.0) if is_zip else (540.0 + float(generation) * 28.0 + (120.0 if swap_od else 0.0))
+			var b_col := GameConstants.COL_GOLD if swap_od else color
+			fire_requested.emit(position + dir * (radius + 4.0), dir, bullet_damage * (1.25 if swap_od else 1.0), b_speed, b_col, pierce)
 
 	queue_redraw()
 
@@ -395,14 +399,15 @@ func _draw() -> void:
 		var right_v := Vector2.from_angle(facing_angle - 2.45) * 7.0 + tip
 		draw_colored_polygon(PackedVector2Array([tip, left_v, right_v]), GameConstants.COL_CYAN)
 
-	# Stack count / ZIP badge
+	# ASCII Emotion face inside every backup file + badges
 	var font := ThemeDB.fallback_font
 	if font != null:
+		var face := String(GameConstants.ZIP_CONFIG["face"]) if is_zip else String(GameConstants.get_gen_data(generation)["face"])
+		var face_col := GameConstants.COL_BG if is_zip else GameConstants.COL_WHITE
+		draw_string(font, jit + Vector2(-10.0, 4.5), face, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, face_col)
 		if is_host:
 			var tag := "HOST//ZIP" if is_zip else "HOST//G%d" % generation
 			draw_string(font, Vector2(-30.0, -radius - 13.0), tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GameConstants.COL_WHITE)
-		elif is_zip:
-			draw_string(font, Vector2(-16.0, 4.0), ".ZIP", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GameConstants.COL_BG)
 		elif stack_count > 1:
 			draw_string(font, Vector2(-10.0, -radius - 6.0), "x%d" % stack_count, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GameConstants.COL_WHITE)
 
@@ -433,11 +438,9 @@ func _draw_file_poly(offset: Vector2, r: float, col: Color, filled: bool) -> voi
 		var closed := pts.duplicate()
 		closed.append(pts[0])
 		draw_polyline(closed, col, 2.2)
-		# Fold crease & inner data lines
+		# Fold crease only (center kept clear for ASCII face)
 		draw_line(offset + Vector2(w - fold, -h), offset + Vector2(w - fold, -h + fold), col, 1.5)
 		draw_line(offset + Vector2(w - fold, -h + fold), offset + Vector2(w, -h + fold), col, 1.5)
-		draw_line(offset + Vector2(-w * 0.55, -h * 0.1), offset + Vector2(w * 0.5, -h * 0.1), col, 1.6)
-		draw_line(offset + Vector2(-w * 0.55, h * 0.35), offset + Vector2(w * 0.25, h * 0.35), col, 1.6)
 	else:
 		var closed := pts.duplicate()
 		closed.append(pts[0])

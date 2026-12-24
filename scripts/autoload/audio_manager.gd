@@ -7,6 +7,7 @@ var _sounds: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
 var _pool_cursor: int = 0
 var _bgm_player: AudioStreamPlayer
+var _bgm_mode: String = "normal"
 var _rng := RandomNumberGenerator.new()
 
 
@@ -45,7 +46,25 @@ func _setup_players() -> void:
 
 
 func start_bgm() -> void:
-	if _bgm_player and not _bgm_player.playing and not _is_muted():
+	if _bgm_player and not _is_muted():
+		if _bgm_mode != "normal":
+			_bgm_mode = "normal"
+			_bgm_player.stream = _sounds["bgm_loop"]
+		if not _bgm_player.playing:
+			_bgm_player.play()
+
+
+func set_boss_bgm(active: bool) -> void:
+	if not _bgm_player:
+		return
+	var target_mode := "boss" if active else "normal"
+	if target_mode == _bgm_mode:
+		return
+	_bgm_mode = target_mode
+	var was_playing := _bgm_player.playing
+	_bgm_player.stop()
+	_bgm_player.stream = _sounds["bgm_boss"] if active else _sounds["bgm_loop"]
+	if was_playing and not _is_muted():
 		_bgm_player.play()
 
 
@@ -101,7 +120,12 @@ func _build_sfx_bank() -> void:
 	_sounds["upgrade"] = _gen_upgrade_sfx()
 	_sounds["game_over"] = _gen_game_over_sfx()
 	_sounds["victory"] = _gen_victory_sfx()
+	_sounds["boss_spawn"] = _gen_boss_spawn_sfx()
+	_sounds["synergy"] = _gen_synergy_sfx()
+	_sounds["shard"] = _gen_shard_sfx()
+	_sounds["chat_blip"] = _gen_chat_blip_sfx()
 	_sounds["bgm_loop"] = _gen_bgm_loop()
+	_sounds["bgm_boss"] = _gen_bgm_boss_loop()
 
 
 func _make_wav(samples: PackedFloat32Array, loop: bool = false) -> AudioStreamWAV:
@@ -418,4 +442,108 @@ func _gen_bgm_loop() -> AudioStreamWAV:
 		var arp := sin(arp_phase) * exp(-sixteenth_pos * 9.0) * 0.16 * arp_gate
 
 		s[i] = clampf(kick + bass + hat + arp, -0.95, 0.95) * 0.72
+	return _make_wav(s, true)
+
+
+func _gen_boss_spawn_sfx() -> AudioStreamWAV:
+	var dur := 0.78
+	var n := int(dur * SAMPLE_RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var phase := 0.0
+	for i in n:
+		var t := float(i) / SAMPLE_RATE
+		var u := t / dur
+		var freq := lerpf(160.0, 42.0, u) + sin(t * 26.0) * 18.0
+		phase += TAU * freq / SAMPLE_RATE
+		var horn := tanh(sin(phase) * 3.4)
+		var grit := _rng.randf_range(-1.0, 1.0) * 0.25
+		s[i] = _bitcrush((horn * 0.78 + grit) * sin(u * PI), 10.0) * 0.9
+	return _make_wav(s)
+
+
+func _gen_synergy_sfx() -> AudioStreamWAV:
+	var dur := 0.56
+	var n := int(dur * SAMPLE_RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var notes := [392.0, 523.25, 659.25, 783.99, 1046.5, 1567.98]
+	var phase := 0.0
+	for i in n:
+		var u := float(i) / n
+		var idx := mini(int(u * notes.size()), notes.size() - 1)
+		phase += TAU * float(notes[idx]) / SAMPLE_RATE
+		var osc := sin(phase) * 0.55 + (1.0 if sin(phase * 2.0) > 0.0 else -1.0) * 0.35
+		s[i] = osc * (1.0 - u * 0.35) * 0.75
+	return _make_wav(s)
+
+
+func _gen_shard_sfx() -> AudioStreamWAV:
+	var dur := 0.28
+	var n := int(dur * SAMPLE_RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var notes := [659.25, 987.77, 1318.5]
+	var phase := 0.0
+	for i in n:
+		var u := float(i) / n
+		var idx := mini(int(u * notes.size()), notes.size() - 1)
+		phase += TAU * float(notes[idx]) / SAMPLE_RATE
+		s[i] = sin(phase) * exp(-u * 2.5) * 0.65
+	return _make_wav(s)
+
+
+func _gen_chat_blip_sfx() -> AudioStreamWAV:
+	var dur := 0.045
+	var n := int(dur * SAMPLE_RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var phase := 0.0
+	for i in n:
+		var u := float(i) / n
+		phase += TAU * 860.0 / SAMPLE_RATE
+		s[i] = (1.0 if sin(phase) > 0.0 else -1.0) * (1.0 - u) * 0.25
+	return _make_wav(s)
+
+
+func _gen_bgm_boss_loop() -> AudioStreamWAV:
+	# 152 BPM intense glitchcore/breakcore boss loop (3.15s)
+	var bpm := 152.0
+	var beat_dur := 60.0 / bpm
+	var total_beats := 8
+	var dur := beat_dur * total_beats
+	var n := int(dur * SAMPLE_RATE)
+	var s := PackedFloat32Array()
+	s.resize(n)
+	var bass_notes := [55.0, 55.0, 61.74, 55.0, 73.42, 65.41, 61.74, 49.0]
+	var lead_notes := [440.0, 523.25, 587.33, 659.25, 587.33, 523.25, 493.88, 392.0]
+	var bass_p := 0.0
+	var lead_p := 0.0
+	var kick_p := 0.0
+	for i in n:
+		var t := float(i) / SAMPLE_RATE
+		var beat_f := t / beat_dur
+		var beat_idx := int(beat_f) % total_beats
+		var beat_pos := fmod(beat_f, 1.0)
+		var six_idx := int(beat_f * 4.0)
+		var six_pos := fmod(beat_f * 4.0, 1.0)
+
+		var k_freq := 160.0 * exp(-beat_pos * 22.0) + 46.0
+		kick_p += TAU * k_freq / SAMPLE_RATE
+		var kick := tanh(sin(kick_p) * 2.2) * exp(-beat_pos * 12.0) * 0.52
+
+		var snare := 0.0
+		if beat_idx % 2 == 1 and beat_pos < 0.28:
+			snare = _rng.randf_range(-1.0, 1.0) * exp(-beat_pos * 14.0) * 0.36
+
+		var bf: float = bass_notes[beat_idx]
+		bass_p += TAU * bf / SAMPLE_RATE
+		var bass := tanh((fmod(bass_p / TAU, 1.0) * 2.0 - 1.0) * 2.4) * 0.36
+
+		var lf: float = lead_notes[six_idx % lead_notes.size()]
+		lead_p += TAU * lf / SAMPLE_RATE
+		var gate := 1.0 if (six_idx % 2 == 0 or six_idx % 7 == 0) else 0.0
+		var lead := (1.0 if sin(lead_p) > 0.0 else -1.0) * exp(-six_pos * 7.0) * 0.16 * gate
+
+		s[i] = _bitcrush(clampf(kick + snare + bass + lead, -0.95, 0.95), 16.0) * 0.74
 	return _make_wav(s, true)

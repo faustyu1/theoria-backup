@@ -4,6 +4,8 @@ uniform float time_sec = 0.0;
 uniform float disk_usage : hint_range(0.0, 1.0) = 0.0;
 uniform float glitch_level : hint_range(0.0, 1.0) = 0.0;
 uniform vec2 arena_size = vec2(1500.0, 1000.0);
+uniform vec3 theme_bg = vec3(0.032, 0.038, 0.072);
+uniform vec3 theme_accent = vec3(0.0, 0.90, 1.0);
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -22,8 +24,8 @@ void fragment() {
 		world_p.x += (row_rnd - 0.5) * 26.0 * glitch_level;
 	}
 
-	// Base deep cyber-obsidian background
-	vec3 bg = vec3(0.032, 0.038, 0.072);
+	// Base act-themed cyber-obsidian background
+	vec3 bg = theme_bg;
 
 	// Square sector grid
 	vec2 grid_cell = abs(fract(world_p / 80.0 - 0.5) - 0.5) / fwidth(world_p / 80.0);
@@ -46,8 +48,8 @@ void fragment() {
 	float cell_hash = hash21(cell_id + floor(time_sec * 1.5) * 0.01);
 	float cell_pulse = step(0.965 - disk_usage * 0.06, cell_hash) * 0.16;
 
-	// Dynamic tint shifts from cyan -> magenta/crimson as disk fills
-	vec3 accent_cool = vec3(0.0, 0.90, 1.0);
+	// Dynamic tint shifts from act theme -> crimson as disk fills
+	vec3 accent_cool = theme_accent;
 	vec3 accent_hot = vec3(1.0, 0.12, 0.48);
 	vec3 accent = mix(accent_cool, accent_hot, smoothstep(0.65, 1.0, disk_usage));
 

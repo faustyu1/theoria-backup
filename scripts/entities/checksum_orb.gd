@@ -16,7 +16,7 @@ func configure(pos: Vector2) -> void:
 	z_index = 9
 
 
-func step_orb(delta: float, host: BackupUnit) -> bool:
+func step_orb(delta: float, host: BackupUnit, magnet_radius: float = 175.0) -> bool:
 	if not alive:
 		return false
 	_time += delta
@@ -29,8 +29,8 @@ func step_orb(delta: float, host: BackupUnit) -> bool:
 	if host != null and is_instance_valid(host) and host.alive:
 		var diff := host.position - position
 		var dist := diff.length()
-		if dist < 175.0 and dist > 0.1:
-			var pull := lerpf(420.0, 120.0, dist / 175.0)
+		if dist < magnet_radius and dist > 0.1:
+			var pull := lerpf(440.0, 140.0, dist / magnet_radius)
 			position += (diff / dist) * pull * delta
 		if dist <= host.radius + radius + 6.0:
 			alive = false

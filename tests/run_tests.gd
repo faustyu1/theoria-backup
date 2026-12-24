@@ -22,6 +22,7 @@ func _init() -> void:
 	_test_upgrades_partitions_and_victory()
 	_test_hazards_bad_sector_and_format_sweep()
 	_test_soft_cap_stacking_and_checksum_orb()
+	_test_v1_synergies_bosses_classes_and_events()
 
 	print("=== RESULTS: %d PASSED, %d FAILED ===" % [_passed, _failed])
 	quit(0 if _failed == 0 else 1)
@@ -272,4 +273,65 @@ func _test_soft_cap_stacking_and_checksum_orb() -> void:
 		if orb.step_orb(0.05, host):
 			break
 	_assert(picked[0], "ChecksumOrb magnetizes to host and triggers collection")
+	_cleanup_harness(h)
+
+
+func _test_v1_synergies_bosses_classes_and_events() -> void:
+	print("[7] v1.0 Kernel Synergies, 4 Bosses, Classes, BIOS & Arena Events")
+	var h := _make_harness()
+	var swarm: SwarmManager = h["swarm"]
+	var disk: DiskManager = h["disk"]
+	var upgrades: UpgradeSystem = h["upgrades"]
+
+	# BIOS perks & Starter Class
+	upgrades.reset("zip_42", {"bios_quota": 2, "bios_choices": 1})
+	disk.reset(upgrades)
+	_assert(upgrades.get_choice_count() == 4, "BIOS 4th slot unlocks 4 upgrade choices")
+	_assert(disk.quota_mb > 82.0, "BIOS quota Lv2 boosts 64MB base quota (+30%% -> %.1f MB)" % disk.quota_mb)
+	var zip_host := swarm.spawn_initial_host(Vector2.ZERO, "zip_42")
+	_assert(zip_host.is_zip and swarm.get_alive_count() == 3, "42.zip class starts as .ZIP tank with 2 starter clones")
+
+	# Kernel Synergy unlock
+	var syn_fired := [""]
+	upgrades.synergy_unlocked.connect(func(syn: Dictionary) -> void: syn_fired[0] = String(syn["id"]))
+	upgrades.apply_upgrade("raid_mirror")
+	upgrades.apply_upgrade("fork_bomb")
+	_assert(syn_fired[0] == "botnet_worm" and upgrades.has_synergy("botnet_worm"), "RAID_1 + FORK_BOMB unlocks BOTNET://WORM synergy")
+
+	# Boss mode flow on DiskManager + BossUnit Phase 2 quota throttle
+	disk.boss_mode_enabled = true
+	var boss_sig := [""]
+	disk.boss_ready.connect(func(_idx: int, bid: String, _bname: String) -> void: boss_sig[0] = bid)
+	disk.add_sync(999.0, upgrades)
+	_assert(boss_sig[0] == "defrag_bulldozer" and disk.boss_active, "100%% sync on Act I triggers DEFRAG_BULLDOZER boss")
+
+	var boss := BossUnit.new()
+	boss.configure_boss("warden_root", "WARDEN::ROOT_DAEMON", 1.0)
+	h["container"].add_child(boss)
+	var throttled := [1.0]
+	boss.boss_quota_throttle.connect(func(m: float) -> void: throttled[0] = m)
+	boss.take_damage(boss.max_hp * 0.55)
+	boss.step_enemy(0.05, swarm.get_alive_units(), disk.arena_half_size)
+	_assert(boss.phase_2 and throttled[0] < 0.8, "WARDEN boss enters Phase 2 below 50%% HP and throttles disk quota")
+	boss.free()
+
+	# Arena Events: MemoryShard & PagefileNode
+	var shard := ArenaEventNode.new()
+	shard.configure(ArenaEventNode.Kind.MEMORY_SHARD, Vector2(18.0, 0.0))
+	h["container"].add_child(shard)
+	var shard_got := [false]
+	shard.memory_shard_collected.connect(func(_n: ArenaEventNode) -> void: shard_got[0] = true)
+	for _s in 15:
+		if not shard.alive:
+			break
+		shard.step_event(0.05, zip_host, swarm, 180.0)
+	_assert(shard_got[0], "MemoryShard event is collected by host")
+
+	# StoryDirector emits WARDEN intro message
+	var sd := StoryDirector.new()
+	var msg_got := [""]
+	sd.message_posted.connect(func(sp: String, _tx: String, _c: Color) -> void: msg_got[0] = sp)
+	sd.on_run_start("theoria_bak")
+	_assert(msg_got[0] == "SYS://WARDEN", "StoryDirector emits SYS://WARDEN intro message")
+
 	_cleanup_harness(h)

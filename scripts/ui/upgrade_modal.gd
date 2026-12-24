@@ -25,7 +25,7 @@ func _build_ui() -> void:
 	add_child(center)
 
 	var root_panel := PanelContainer.new()
-	root_panel.custom_minimum_size = Vector2(860, 390)
+	root_panel.custom_minimum_size = Vector2(960, 410)
 	var st := StyleBoxFlat.new()
 	st.bg_color = Color(0.03, 0.035, 0.075, 0.96)
 	st.border_color = GameConstants.COL_LIME
@@ -45,7 +45,7 @@ func _build_ui() -> void:
 	vb.add_child(_title_lbl)
 
 	var sub := Label.new()
-	sub.text = "ВЫБЕРИ СИСТЕМНЫЙ ПАТЧ (КЛИК ИЛИ КЛАВИШИ [1] / [2] / [3]):"
+	sub.text = "ВЫБЕРИ СИСТЕМНЫЙ ПАТЧ (КЛИК ИЛИ КЛАВИШИ [1] / [2] / [3] / [4]):"
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.add_theme_font_size_override("font_size", 13)
 	sub.add_theme_color_override("font_color", Color(0.75, 0.85, 0.95))
@@ -128,12 +128,22 @@ func _build_card(idx: int, item: Dictionary) -> Button:
 
 	var desc_lbl := Label.new()
 	desc_lbl.text = String(item["desc"])
-	desc_lbl.add_theme_font_size_override("font_size", 14)
+	desc_lbl.add_theme_font_size_override("font_size", 13)
 	desc_lbl.add_theme_color_override("font_color", Color(0.84, 0.90, 0.97))
 	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vb.add_child(desc_lbl)
+
+	var syn_hint := String(item.get("synergy_hint", ""))
+	if syn_hint != "":
+		var syn_lbl := Label.new()
+		syn_lbl.text = syn_hint
+		syn_lbl.add_theme_font_size_override("font_size", 12)
+		syn_lbl.add_theme_color_override("font_color", GameConstants.COL_GOLD)
+		syn_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		syn_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vb.add_child(syn_lbl)
 
 	btn.pressed.connect(func() -> void: pick_index(idx))
 	return btn

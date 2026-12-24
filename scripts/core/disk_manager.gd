@@ -4,6 +4,7 @@ extends RefCounted
 signal oom_started
 signal oom_cleared
 signal oom_crash_triggered
+signal boss_ready(partition_idx: int, boss_id: String, boss_name: String)
 signal partition_ready(next_partition_idx: int)
 signal final_wipe_started
 signal victory_achieved
@@ -11,15 +12,19 @@ signal victory_achieved
 var partition_idx: int = 0
 var base_quota_mb: float = 64.0
 var quota_mb: float = 64.0
+var quota_throttle_mult: float = 1.0 # Reduced temporarily by WARDEN boss Phase 2
 var used_mb: float = 0.0
-var gen_mb_breakdown: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] # 0..5 = Gen, 6 = ZIP
+var gen_mb_breakdown: Array[float] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 var oom_active: bool = false
 var oom_timer: float = GameConstants.OOM_DURATION_SEC
+var oom_crashes_survived: int = 0
 var _oom_beep_accum: float = 0.0
 
 var sync_progress: float = 0.0
 var sync_target: float = 100.0
+var boss_mode_enabled: bool = false # Set true by MainGame for Act Boss flow
+var boss_active: bool = false
 var _pending_partition_prompt: bool = false
 
 var final_wipe_active: bool = false
@@ -36,9 +41,12 @@ func reset(upgrades: UpgradeSystem = null) -> void:
 	endless_tier = 0
 	final_wipe_active = false
 	final_wipe_timer = GameConstants.FINAL_WIPE_DURATION_SEC
+	boss_active = false
+	quota_throttle_mult = 1.0
 	_pending_partition_prompt = false
 	oom_active = false
 	oom_timer = GameConstants.OOM_DURATION_SEC
+	oom_crashes_survived = 0
 	_oom_beep_accum = 0.0
 	sync_progress = 0.0
 	_apply_partition_config(0, upgrades)
@@ -60,21 +68,31 @@ func _apply_partition_config(idx: int, upgrades: UpgradeSystem) -> void:
 
 func sync_quota_from_upgrades(upgrades: UpgradeSystem) -> void:
 	var mult := 1.0 if upgrades == null else upgrades.get_quota_multiplier()
-	quota_mb = base_quota_mb * mult
+	quota_mb = maxf(24.0, base_quota_mb * mult * quota_throttle_mult)
+
+
+func get_partition_cfg() -> Dictionary:
+	return GameConstants.PARTITIONS[mini(partition_idx, GameConstants.PARTITIONS.size() - 1)]
 
 
 func get_partition_label() -> String:
 	if endless_mode:
 		return "CLOUD://SINGULARITY +%d" % endless_tier
-	var cfg: Dictionary = GameConstants.PARTITIONS[mini(partition_idx, GameConstants.PARTITIONS.size() - 1)]
-	return String(cfg["label"])
+	return String(get_partition_cfg()["label"])
 
 
 func get_partition_short_name() -> String:
 	if endless_mode:
 		return "CLOUD+%d" % endless_tier
-	var cfg: Dictionary = GameConstants.PARTITIONS[mini(partition_idx, GameConstants.PARTITIONS.size() - 1)]
-	return String(cfg["name"])
+	return String(get_partition_cfg()["name"])
+
+
+func get_theme_bg() -> Color:
+	return Color(get_partition_cfg()["theme_bg"])
+
+
+func get_theme_accent() -> Color:
+	return Color(get_partition_cfg()["theme_accent"])
 
 
 func recalculate(units: Array, upgrades: UpgradeSystem = null) -> void:
@@ -124,23 +142,46 @@ func is_overclock_zone() -> bool:
 
 
 func add_sync(amount: float, upgrades: UpgradeSystem = null) -> void:
-	if final_wipe_active or _pending_partition_prompt:
+	if final_wipe_active or _pending_partition_prompt or boss_active:
 		return
 	var mult := 1.0 if upgrades == null else upgrades.get_sync_multiplier()
 	sync_progress += amount * mult
 	if sync_progress >= sync_target:
 		sync_progress = sync_target
-		if not endless_mode and partition_idx >= GameConstants.PARTITIONS.size() - 1:
-			final_wipe_active = true
-			final_wipe_timer = GameConstants.FINAL_WIPE_DURATION_SEC
-			final_wipe_started.emit()
+		if boss_mode_enabled:
+			boss_active = true
+			var cfg := get_partition_cfg()
+			var b_id := String(cfg["boss_id"])
+			var b_name := String(cfg["boss_name"])
+			if endless_mode:
+				var cycle: Dictionary = GameConstants.PARTITIONS[endless_tier % GameConstants.PARTITIONS.size()]
+				b_id = String(cycle["boss_id"])
+				b_name = String(cycle["boss_name"]) + " MK.%d" % (endless_tier + 1)
+			boss_ready.emit(partition_idx, b_id, b_name)
 		else:
-			_pending_partition_prompt = true
-			partition_ready.emit(partition_idx + 1)
+			if not endless_mode and partition_idx >= GameConstants.PARTITIONS.size() - 1:
+				final_wipe_active = true
+				final_wipe_timer = GameConstants.FINAL_WIPE_DURATION_SEC
+				final_wipe_started.emit()
+			else:
+				_pending_partition_prompt = true
+				partition_ready.emit(partition_idx + 1)
+
+
+func on_boss_defeated() -> void:
+	boss_active = false
+	quota_throttle_mult = 1.0
+	if not endless_mode and partition_idx >= GameConstants.PARTITIONS.size() - 1:
+		victory_achieved.emit()
+	else:
+		_pending_partition_prompt = true
+		partition_ready.emit(partition_idx + 1)
 
 
 func expand_partition(upgrades: UpgradeSystem = null) -> void:
 	_pending_partition_prompt = false
+	boss_active = false
+	quota_throttle_mult = 1.0
 	sync_progress = 0.0
 	if endless_mode:
 		endless_tier += 1
@@ -152,6 +193,8 @@ func expand_partition(upgrades: UpgradeSystem = null) -> void:
 
 func enter_endless(upgrades: UpgradeSystem = null) -> void:
 	final_wipe_active = false
+	boss_active = false
+	quota_throttle_mult = 1.0
 	endless_mode = true
 	endless_tier = 1
 	sync_progress = 0.0
@@ -161,7 +204,6 @@ func enter_endless(upgrades: UpgradeSystem = null) -> void:
 
 
 func tick(delta: float) -> Dictionary:
-	# Returns events dictionary for SFX/HUD hooks
 	var events := {"oom_beep": false}
 	if oom_active:
 		oom_timer -= delta
@@ -172,6 +214,7 @@ func tick(delta: float) -> Dictionary:
 			events["oom_beep"] = true
 		if oom_timer <= 0.0:
 			oom_timer = GameConstants.OOM_DURATION_SEC
+			oom_crashes_survived += 1
 			oom_crash_triggered.emit()
 
 	if final_wipe_active:

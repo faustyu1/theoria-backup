@@ -53,14 +53,31 @@ func reset() -> void:
 	max_gen_reached = 0
 
 
-func spawn_initial_host(pos: Vector2) -> BackupUnit:
+func spawn_initial_host(pos: Vector2, class_id: String = "theoria_bak") -> BackupUnit:
+	var ccfg := GameConstants.get_class_config(class_id)
+	var start_gen := int(ccfg["start_gen"])
+	var start_zip := bool(ccfg["start_zip"])
 	var host := BackupUnit.new()
-	host.configure(0, false, upgrades)
+	host.configure(start_gen, start_zip, upgrades, 2 if start_zip else 1, 14.0 if start_zip else -1.0)
 	host.position = pos
 	host.set_host(true)
 	_register_unit(host)
 	current_host = host
 	total_backups_created = 1
+	max_gen_reached = start_gen
+
+	# Optional starter clones for specialized classes (42.zip, forkbomb.sh, corrupt_0xDEAD)
+	var extra_clones := int(ccfg["start_clones"])
+	for i in extra_clones:
+		var ang := float(i) * TAU / maxf(1.0, float(extra_clones))
+		var clone := BackupUnit.new()
+		var cgen := mini(start_gen + (1 if not start_zip else 1), GameConstants.MAX_GENERATION)
+		clone.configure(cgen, false, upgrades)
+		clone.position = pos + Vector2.from_angle(ang) * 62.0
+		_register_unit(clone)
+		total_backups_created += 1
+		max_gen_reached = maxi(max_gen_reached, cgen)
+
 	_update_telemetry_and_disk()
 	return host
 
@@ -97,6 +114,45 @@ func get_alive_count() -> int:
 	return c
 
 
+func get_high_gen_ratio() -> float:
+	var alive_n := 0
+	var high_n := 0
+	for u in units:
+		if is_instance_valid(u) and u.alive:
+			alive_n += 1
+			if not u.is_zip and u.generation >= 4:
+				high_n += 1
+	return 0.0 if alive_n == 0 else float(high_n) / float(alive_n)
+
+
+func spawn_free_clone_at(pos: Vector2, gen: int) -> BackupUnit:
+	var clamped_gen := clampi(gen, 0, GameConstants.MAX_GENERATION)
+	var cfg := GameConstants.get_gen_data(clamped_gen)
+	var mb := float(cfg["mb"])
+	if not disk.can_allocate(mb):
+		return null
+	if get_alive_count() >= GameConstants.MAX_ACTIVE_UNITS:
+		var target := _find_stack_target(pos, clamped_gen)
+		if target != null:
+			target.add_stack(mb)
+			total_backups_created += 1
+			_update_telemetry_and_disk()
+			return target
+		return null
+	var child := BackupUnit.new()
+	child.configure(clamped_gen, false, upgrades)
+	child.position = _clamp_to_arena(pos, child.radius + 8.0)
+	child.impulse_velocity = Vector2.from_angle(_rng.randf_range(0.0, TAU)) * 180.0
+	child.spawn_flash = 1.0
+	_register_unit(child)
+	total_backups_created += 1
+	max_gen_reached = maxi(max_gen_reached, clamped_gen)
+	_update_telemetry_and_disk()
+	if current_host != null and is_instance_valid(current_host):
+		backup_forked.emit(current_host, child, false)
+	return child
+
+
 func fork_from(parent: BackupUnit, is_manual: bool, aim_dir: Vector2 = Vector2.ZERO) -> Array[BackupUnit]:
 	var spawned: Array[BackupUnit] = []
 	if parent == null or not is_instance_valid(parent) or not parent.alive:
@@ -109,6 +165,8 @@ func fork_from(parent: BackupUnit, is_manual: bool, aim_dir: Vector2 = Vector2.Z
 	var child_cfg := GameConstants.get_gen_data(child_gen)
 	var child_mb := float(child_cfg["mb"])
 	var count := upgrades.get_manual_fork_count() if is_manual else 1
+	if is_manual and upgrades.has_synergy("botnet_worm"):
+		count += 1
 
 	for i in count:
 		if not disk.can_allocate(child_mb):
@@ -117,7 +175,6 @@ func fork_from(parent: BackupUnit, is_manual: bool, aim_dir: Vector2 = Vector2.Z
 			break
 
 		var alive_list := get_alive_units()
-		# Soft entity cap: merge into nearby non-host unit of same generation as a stack!
 		if alive_list.size() >= GameConstants.MAX_ACTIVE_UNITS:
 			var target := _find_stack_target(parent.position, child_gen)
 			if target != null:
@@ -177,7 +234,6 @@ func execute_compress(origin: Vector2) -> BackupUnit:
 		if u.position.distance_to(origin) <= radius:
 			candidates.append(u)
 
-	# Fallback: grab closest 2+ non-host backups if fewer than 2 in immediate radius
 	if candidates.size() < 2:
 		var all_other: Array[BackupUnit] = []
 		for u in units:
@@ -191,7 +247,6 @@ func execute_compress(origin: Vector2) -> BackupUnit:
 	if candidates.size() < 2:
 		return null
 
-	# Cap merge batch to 12 units for super juicy repeated zips
 	if candidates.size() > 12:
 		candidates.sort_custom(func(a: BackupUnit, b: BackupUnit) -> bool:
 			return a.position.distance_squared_to(origin) < b.position.distance_squared_to(origin)
@@ -234,7 +289,6 @@ func execute_purge(_origin: Vector2) -> int:
 	if candidates.is_empty():
 		return 0
 
-	# Sacrifice highest-generation / lowest-HP backups first (clean bitrot!)
 	candidates.sort_custom(func(a: BackupUnit, b: BackupUnit) -> bool:
 		if a.generation != b.generation:
 			return a.generation > b.generation
@@ -259,6 +313,16 @@ func execute_purge(_origin: Vector2) -> int:
 	return limit
 
 
+func recycle_unit(unit: BackupUnit) -> float:
+	if unit == null or not is_instance_valid(unit) or not unit.alive or unit.is_host or unit.is_zip:
+		return 0.0
+	var freed := unit.disk_mb
+	unit.silent_remove()
+	units.erase(unit)
+	_update_telemetry_and_disk()
+	return freed
+
+
 func manual_restore() -> bool:
 	if current_host == null or not is_instance_valid(current_host) or not current_host.alive:
 		return false
@@ -273,7 +337,6 @@ func manual_restore() -> bool:
 
 
 func apply_oom_crash() -> int:
-	# Kills 40% of highest-gen non-host backups and hurts current host
 	var victims: Array[BackupUnit] = []
 	for u in units:
 		if is_instance_valid(u) and u.alive and not u.is_host:
@@ -311,7 +374,6 @@ func _pick_best_restore_target(exclude: BackupUnit) -> BackupUnit:
 	for u in units:
 		if not is_instance_valid(u) or not u.alive or u == exclude:
 			continue
-		# Prefer lowest generation (and ZIP tanks are great!), then higher HP ratio, then proximity
 		var gen_bonus := float(GameConstants.MAX_GENERATION - u.generation) * 140.0
 		if u.is_zip:
 			gen_bonus += 220.0
@@ -328,6 +390,8 @@ func _activate_new_host(target: BackupUnit, from_pos: Vector2, is_manual: bool, 
 	var cure := upgrades.get_restore_gen_cure()
 	if cure > 0 and not target.is_zip and target.generation > 0:
 		target.cure_generation(cure, upgrades)
+	if upgrades.has_synergy("raid5_immortal"):
+		target.hp = target.max_hp
 	target.set_host(true)
 	target.invuln_timer = maxf(target.invuln_timer, upgrades.get_restore_iframes())
 	target.spawn_flash = 1.0
@@ -342,11 +406,19 @@ func _on_unit_died(unit: BackupUnit) -> void:
 	var was_host := (unit == current_host)
 	var prev_gen := unit.generation
 
-	# Gen 3+ glitch explosion on death!
-	if not unit.is_zip:
+	# 42.ZIP BOMB synergy or 42.zip class: huge blast + scatter volatile Gen 3 clones!
+	if unit.is_zip and upgrades.has_zip_bomb():
+		var pm := upgrades.get_payload_mult()
+		glitch_nova_triggered.emit(pos, 220.0 * sqrt(pm), 120.0 * pm, GameConstants.COL_ZIP)
+		for i in 5:
+			spawn_free_clone_at(pos + Vector2.from_angle(float(i) * TAU / 5.0) * 32.0, 3)
+	elif not unit.is_zip:
 		var cfg := GameConstants.get_gen_data(unit.generation)
 		var exp_rad := float(cfg["explode_radius"])
 		var exp_dmg := float(cfg["explode_dmg"])
+		if exp_rad <= 0.0 and upgrades.active_class_id == "corrupt_0xdead" and unit.generation >= 1:
+			exp_rad = 86.0
+			exp_dmg = 30.0
 		if exp_rad > 0.0:
 			var pm := upgrades.get_payload_mult()
 			glitch_nova_triggered.emit(pos, exp_rad * sqrt(pm), exp_dmg * pm, Color(cfg["color"]))

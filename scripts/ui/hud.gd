@@ -52,6 +52,10 @@ var _host_lbl: Label
 var _host_hp_bar: ProgressBar
 var _upgrades_lbl: Label
 var _mute_btn: Button
+var _boss_panel: PanelContainer
+var _boss_lbl: Label
+var _boss_hp_bar: ProgressBar
+var terminal_chat: TerminalChat
 
 var _cd_labels: Dictionary = {}
 var _cd_panels: Dictionary = {}
@@ -156,21 +160,54 @@ func _build_layout() -> void:
 	_refresh_mute_label()
 	right_top.add_child(_mute_btn)
 
-	_time_lbl = _make_label("TIME: 00:00  |  TOTAL: 1", 12, Color(0.76, 0.84, 0.94))
+	_time_lbl = _make_label("TIME: 00:00  |  SHARDS: 0", 12, Color(0.76, 0.84, 0.94))
 	right_vb.add_child(_time_lbl)
 
+	# Boss HP bar (visible only during Act Boss fights!)
+	_boss_panel = PanelContainer.new()
+	_boss_panel.visible = false
+	_boss_panel.anchor_left = 0.5
+	_boss_panel.anchor_right = 0.5
+	_boss_panel.anchor_top = 0.0
+	_boss_panel.anchor_bottom = 0.0
+	_boss_panel.offset_left = -310
+	_boss_panel.offset_right = 310
+	_boss_panel.offset_top = 92
+	_boss_panel.offset_bottom = 138
+	_boss_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_boss_panel.add_theme_stylebox_override("panel", _make_panel_style(GameConstants.COL_CRIMSON))
+	add_child(_boss_panel)
+
+	var bvb := VBoxContainer.new()
+	bvb.add_theme_constant_override("separation", 3)
+	_boss_panel.add_child(bvb)
+
+	_boss_lbl = _make_label("BOSS // DEFRAG_BULLDOZER.EXE", 13, GameConstants.COL_CRIMSON)
+	_boss_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bvb.add_child(_boss_lbl)
+
+	_boss_hp_bar = ProgressBar.new()
+	_boss_hp_bar.custom_minimum_size = Vector2(0, 14)
+	_boss_hp_bar.show_percentage = false
+	_style_progress_bar(_boss_hp_bar, GameConstants.COL_CRIMSON)
+	bvb.add_child(_boss_hp_bar)
+
 	# Center dynamic alert banner
-	_banner_lbl = _make_label("", 18, GameConstants.COL_CYAN)
+	_banner_lbl = _make_label("", 17, GameConstants.COL_CYAN)
 	_banner_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_banner_lbl.anchor_left = 0.0
 	_banner_lbl.anchor_right = 1.0
 	_banner_lbl.anchor_top = 0.0
 	_banner_lbl.anchor_bottom = 0.0
-	_banner_lbl.offset_top = 96
-	_banner_lbl.offset_bottom = 128
+	_banner_lbl.offset_top = 142
+	_banner_lbl.offset_bottom = 172
 	_banner_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.95))
 	_banner_lbl.add_theme_constant_override("outline_size", 4)
 	add_child(_banner_lbl)
+
+	# Live story Terminal Chat strip (just above bottom HUD bar)
+	terminal_chat = TerminalChat.new()
+	add_child(terminal_chat)
 
 	# Bottom bar: Host Status + Ability Cooldowns + Upgrades
 	var bot_hb := HBoxContainer.new()
@@ -273,18 +310,32 @@ func update_state(data: Dictionary) -> void:
 	var usage_pct := int(round(disk.get_usage_ratio() * 100.0))
 
 	_partition_lbl.text = disk.get_partition_label()
-	if disk.final_wipe_active:
-		_sync_bar.max_value = GameConstants.FINAL_WIPE_DURATION_SEC
-		_sync_bar.value = GameConstants.FINAL_WIPE_DURATION_SEC - disk.final_wipe_timer
+	var active_boss: BossUnit = data.get("boss", null)
+	if active_boss != null and is_instance_valid(active_boss) and active_boss.alive:
+		_boss_panel.visible = true
+		var ph := "  [PHASE 2 // ENRAGED]" if active_boss.phase_2 else ""
+		_boss_lbl.text = "BOSS // %s%s" % [active_boss.boss_title, ph]
+		_boss_hp_bar.max_value = maxf(1.0, active_boss.max_hp)
+		_boss_hp_bar.value = active_boss.hp
+		_sync_bar.max_value = 100.0
+		_sync_bar.value = 100.0
 		_style_progress_bar(_sync_bar, GameConstants.COL_CRIMSON)
-		_sync_lbl.text = "TOTAL FORMAT WIPE: %.1fs LEFT!" % maxf(0.0, disk.final_wipe_timer)
+		_sync_lbl.text = "BOSS ACTIVE — DEFEAT TO ADVANCE!"
 		_sync_lbl.add_theme_color_override("font_color", GameConstants.COL_CRIMSON)
 	else:
-		_sync_bar.max_value = maxf(1.0, disk.sync_target)
-		_sync_bar.value = disk.sync_progress
-		_style_progress_bar(_sync_bar, GameConstants.COL_LIME)
-		_sync_lbl.text = "NEXT MOUNT: %.0f / %.0f" % [disk.sync_progress, disk.sync_target]
-		_sync_lbl.add_theme_color_override("font_color", GameConstants.COL_LIME)
+		_boss_panel.visible = false
+		if disk.final_wipe_active:
+			_sync_bar.max_value = GameConstants.FINAL_WIPE_DURATION_SEC
+			_sync_bar.value = GameConstants.FINAL_WIPE_DURATION_SEC - disk.final_wipe_timer
+			_style_progress_bar(_sync_bar, GameConstants.COL_CRIMSON)
+			_sync_lbl.text = "TOTAL FORMAT WIPE: %.1fs LEFT!" % maxf(0.0, disk.final_wipe_timer)
+			_sync_lbl.add_theme_color_override("font_color", GameConstants.COL_CRIMSON)
+		else:
+			_sync_bar.max_value = maxf(1.0, disk.sync_target)
+			_sync_bar.value = disk.sync_progress
+			_style_progress_bar(_sync_bar, GameConstants.COL_LIME)
+			_sync_lbl.text = "BOSS SUMMON: %.0f / %.0f" % [disk.sync_progress, disk.sync_target]
+			_sync_lbl.add_theme_color_override("font_color", GameConstants.COL_LIME)
 
 	_disk_lbl.text = "DISK: %.1f / %.0f MB (%d%%)" % [disk.used_mb, disk.quota_mb, usage_pct]
 	_disk_bar.breakdown = disk.gen_mb_breakdown.duplicate()
@@ -310,7 +361,8 @@ func update_state(data: Dictionary) -> void:
 	var elapsed := float(data["elapsed"])
 	var mins := int(elapsed) / 60
 	var secs := int(elapsed) % 60
-	_time_lbl.text = "TIME: %02d:%02d  |  FORKED: %d" % [mins, secs, int(data["total_backups"])]
+	var shards := int(data.get("shards", 0))
+	_time_lbl.text = "TIME: %02d:%02d  |  SHARDS: %d" % [mins, secs, shards]
 
 	_banner_lbl.text = String(data["banner_text"])
 	_banner_lbl.add_theme_color_override("font_color", data["banner_color"])
