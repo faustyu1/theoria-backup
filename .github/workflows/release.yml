@@ -1,0 +1,215 @@
+name: Build & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_TAG: "4.7.2-stable"
+  TEMPLATES_SUBDIR: "4.7.2.stable"
+
+jobs:
+  test:
+    name: Automated Tests (Godot 4.7.2)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Godot Linux binary
+        id: cache-godot-linux
+        uses: actions/cache@v4
+        with:
+          path: ~/.godot-bin
+          key: godot-linux-${{ env.GODOT_TAG }}
+
+      - name: Download Godot Linux
+        if: steps.cache-godot-linux.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.godot-bin
+          curl -fSL "https://github.com/godotengine/godot-builds/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d ~/.godot-bin
+          mv ~/.godot-bin/Godot_v${GODOT_TAG}_linux.x86_64 ~/.godot-bin/godot
+          chmod +x ~/.godot-bin/godot
+          rm -f /tmp/godot.zip
+
+      - name: Import project & run automated test suite
+        run: |
+          ~/.godot-bin/godot --headless --path . --import --quit
+          ~/.godot-bin/godot --headless --path . -s res://tests/run_tests.gd
+
+  build-linux-windows:
+    name: Build Linux & Windows
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Godot Linux binary
+        id: cache-godot-linux
+        uses: actions/cache@v4
+        with:
+          path: ~/.godot-bin
+          key: godot-linux-${{ env.GODOT_TAG }}
+
+      - name: Download Godot Linux
+        if: steps.cache-godot-linux.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.godot-bin
+          curl -fSL "https://github.com/godotengine/godot-builds/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_linux.x86_64.zip" -o /tmp/godot.zip
+          unzip -q /tmp/godot.zip -d ~/.godot-bin
+          mv ~/.godot-bin/Godot_v${GODOT_TAG}_linux.x86_64 ~/.godot-bin/godot
+          chmod +x ~/.godot-bin/godot
+          rm -f /tmp/godot.zip
+
+      - name: Cache Godot export templates
+        id: cache-templates-linux
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates/${{ env.TEMPLATES_SUBDIR }}
+          key: godot-templates-${{ env.GODOT_TAG }}
+
+      - name: Download Godot export templates
+        if: steps.cache-templates-linux.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.local/share/godot/export_templates/${TEMPLATES_SUBDIR}
+          curl -fSL "https://github.com/godotengine/godot-builds/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_export_templates.tpz" -o /tmp/templates.tpz
+          unzip -q /tmp/templates.tpz -d /tmp/templates_extract
+          mv /tmp/templates_extract/templates/* ~/.local/share/godot/export_templates/${TEMPLATES_SUBDIR}/
+          rm -rf /tmp/templates.tpz /tmp/templates_extract
+
+      - name: Export Linux & Windows release binaries
+        run: |
+          mkdir -p build/linux build/windows dist
+          ~/.godot-bin/godot --headless --path . --import --quit
+          ~/.godot-bin/godot --headless --path . --export-release "Linux" build/linux/THEORIA-BACKUP.x86_64
+          ~/.godot-bin/godot --headless --path . --export-release "Windows Desktop" build/windows/THEORIA-BACKUP.exe
+          chmod +x build/linux/THEORIA-BACKUP.x86_64
+          (cd build/linux && zip -r ../../dist/theoria-backup-linux-x86_64.zip .)
+          (cd build/windows && zip -r ../../dist/theoria-backup-windows-x86_64.zip .)
+          ls -lh dist/
+
+      - name: Upload Linux & Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: builds-linux-windows
+          path: dist/*.zip
+
+  build-macos:
+    name: Build macOS (Universal)
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Godot macOS app
+        id: cache-godot-macos
+        uses: actions/cache@v4
+        with:
+          path: ~/.godot-mac
+          key: godot-macos-${{ env.GODOT_TAG }}
+
+      - name: Download Godot macOS
+        if: steps.cache-godot-macos.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/.godot-mac
+          curl -fSL "https://github.com/godotengine/godot-builds/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_macos.universal.zip" -o /tmp/godot_mac.zip
+          unzip -q /tmp/godot_mac.zip -d ~/.godot-mac
+          rm -f /tmp/godot_mac.zip
+
+      - name: Cache Godot export templates (macOS)
+        id: cache-templates-macos
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Application Support/Godot/export_templates/${{ env.TEMPLATES_SUBDIR }}
+          key: godot-templates-${{ env.GODOT_TAG }}
+
+      - name: Download Godot export templates
+        if: steps.cache-templates-macos.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$HOME/Library/Application Support/Godot/export_templates/${TEMPLATES_SUBDIR}"
+          curl -fSL "https://github.com/godotengine/godot-builds/releases/download/${GODOT_TAG}/Godot_v${GODOT_TAG}_export_templates.tpz" -o /tmp/templates.tpz
+          unzip -q /tmp/templates.tpz -d /tmp/templates_extract
+          mv /tmp/templates_extract/templates/* "$HOME/Library/Application Support/Godot/export_templates/${TEMPLATES_SUBDIR}/"
+          rm -rf /tmp/templates.tpz /tmp/templates_extract
+
+      - name: Export & ad-hoc sign macOS Universal app
+        run: |
+          mkdir -p build/macos dist
+          GODOT_BIN="$HOME/.godot-mac/Godot.app/Contents/MacOS/Godot"
+          "$GODOT_BIN" --headless --path . --import --quit
+          "$GODOT_BIN" --headless --path . --export-release "macOS" build/macos/THEORIA-BACKUP.app
+          codesign --force --deep --sign - build/macos/THEORIA-BACKUP.app
+          ditto -c -k --sequesterRsrc --keepParent build/macos/THEORIA-BACKUP.app dist/theoria-backup-macos-universal.zip
+          ls -lh dist/
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: builds-macos
+          path: dist/theoria-backup-macos-universal.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-linux-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        run: |
+          cd release_assets
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > /tmp/release_notes.md <<'EOF'
+          ## THEORIA://BACKUP — Релиз для macOS, Linux и Windows
+
+          2D-глитчкор экшен-выживач на **Godot 4.7.2**: бэкапься жёстко, смотри как бэкапы делают бэкапы бэкапов, переселяйся при смерти, сжимай рой в `.ZIP` и не дай системе отформатировать диск.
+
+          ### Скачивание и запуск
+          - **macOS (Apple Silicon + Intel):** скачай `theoria-backup-macos-universal.zip`, распакуй `THEORIA-BACKUP.app`. Так как билд без платной подписи Apple Developer, при первом запуске открой терминал и выполни:
+            ```bash
+            xattr -cr /путь/к/THEORIA-BACKUP.app
+            ```
+            Затем запускай `THEORIA-BACKUP.app` как обычное приложение.
+          - **Windows (x64):** скачай `theoria-backup-windows-x86_64.zip`, распакуй и запусти `THEORIA-BACKUP.exe` (если SmartScreen спросит — *Подробнее → Выполнить в любом случае*).
+          - **Linux (x64):** скачай `theoria-backup-linux-x86_64.zip`, распакуй и запусти:
+            ```bash
+            chmod +x THEORIA-BACKUP.x86_64 && ./THEORIA-BACKUP.x86_64
+            ```
+
+          ### Краткое управление
+          - `WASD` / Стрелки — движение `[HOST]`
+          - `Space` / `ЛКМ` (можно зажимать) — **HARD BACKUP**
+          - `Q` / `ПКМ` — **COMPRESS (`.ZIP`)** (-60% MB + бронированный танк)
+          - `E` / `Shift` — **PURGE EMP** (сжечь глючные копии + EMP-взрыв)
+          - `R` / `Tab` — **RESTORE** (переселиться в лучший живой бэкап)
+          - `Esc` / `P` — пауза
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release_assets/* --clobber
+            gh release edit "$TAG" --notes-file /tmp/release_notes.md
+          else
+            gh release create "$TAG" release_assets/* \
+              --title "THEORIA://BACKUP $TAG" \
+              --notes-file /tmp/release_notes.md
+          fi
